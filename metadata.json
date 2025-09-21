@@ -1,0 +1,5 @@
+{
+  "name": "Copy of Saloon Booking Manager",
+  "description": "An application to parse WhatsApp booking messages, organize them chronologically, provide real-time status alerts, and generate daily reports.",
+  "requestFramePermissions": []
+}
