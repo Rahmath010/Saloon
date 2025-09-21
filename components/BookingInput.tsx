@@ -28,7 +28,7 @@ Thank you!`;
   };
 
   return (
-    <div className="bg-slate-800 p-6 rounded-lg shadow-lg mb-8">
+    <div className="bg-slate-800 p-4 sm:p-6 rounded-lg shadow-lg mb-8">
       <h2 className="text-2xl font-bold mb-4 text-cyan-400">Add New Booking</h2>
       <p className="text-slate-400 mb-4">Paste the WhatsApp booking message below.</p>
       <textarea

@@ -60,6 +60,16 @@ export const generatePdfReport = (bookings: Booking[], outputType: 'save' | 'dat
     doc.setFontSize(14);
     doc.text("No bookings to report.", 105, 60, { align: 'center'});
   }
+  
+  // Embed booking data in the PDF for restoration purposes
+  const bookingsJson = JSON.stringify(bookings);
+  doc.setProperties({
+      title: "Ahmed's Saloon Daily Report",
+      subject: `booking-data:${bookingsJson}`, // Prefix to identify our data
+      author: "Saloon Booking Manager",
+      creator: "Saloon Booking Manager"
+  });
+
 
   if (outputType === 'save') {
     doc.save(`saloon_report_${now.toISOString().split('T')[0]}.pdf`);

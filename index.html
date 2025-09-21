@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -9,11 +8,37 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.11.338/pdf.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    @keyframes pulse-slow {
+      50% {
+        opacity: .7;
+      }
+    }
+    .animate-pulse-slow {
+      animation: pulse-slow 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+    .animate-fade-in-right {
+      animation: fadeInRight 0.5s ease-in-out;
+    }
+    @keyframes fadeInRight {
+      from {
+        opacity: 0;
+        transform: translateX(100%);
+      }
+      to {
+        opacity: 1;
+        transform: translateX(0);
+      }
+    }
+  </style>
   <script type="importmap">
 {
   "imports": {
+    "react": "https://esm.sh/react@18.2.0",
+    "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
     "react/": "https://aistudiocdn.com/react@^19.1.1/",
-    "react": "https://aistudiocdn.com/react@^19.1.1",
     "react-dom/": "https://aistudiocdn.com/react-dom@^19.1.1/"
   }
 }
@@ -21,6 +46,646 @@
 </head>
   <body class="bg-slate-900 text-white">
     <div id="root"></div>
-    <script type="module" src="/index.tsx"></script>
+    <script type="text/babel" data-type="module">
+      import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+      import ReactDOM from 'react-dom/client';
+
+      // HOOK: useToast
+      const useToast = () => {
+        const [toasts, setToasts] = useState([]);
+
+        const showToast = useCallback((message, type = 'info') => {
+          const newToast = {
+            id: Date.now(),
+            message,
+            type,
+          };
+          setToasts(prevToasts => [...prevToasts, newToast]);
+          
+          setTimeout(() => {
+            setToasts(prevToasts => prevToasts.filter(t => t.id !== newToast.id));
+          }, 4000);
+        }, []);
+
+        const removeToast = (id) => {
+            setToasts(prevToasts => prevToasts.filter(t => t.id !== id));
+        };
+
+        return { toasts, showToast, removeToast };
+      };
+
+      // HOOK: useNotifications
+      const useNotifications = () => {
+        const [permission, setPermission] = useState('default');
+
+        useEffect(() => {
+          if ('Notification' in window) {
+            setPermission(Notification.permission);
+          }
+        }, []);
+
+        const requestPermission = useCallback(async () => {
+          if ('Notification' in window) {
+            const result = await Notification.requestPermission();
+            setPermission(result);
+            if (result === 'granted') {
+              new Notification("Reminders Enabled!", {
+                body: "You will now receive reminders for upcoming bookings.",
+                icon: '/vite.svg'
+              });
+            }
+          } else {
+            console.error('This browser does not support desktop notification');
+          }
+        }, []);
+        
+        const sendBookingNotification = useCallback((booking) => {
+          if (permission === 'granted') {
+              const title = "Upcoming Booking Reminder";
+              const body = `${booking.barber}'s appointment is in 10 minutes.`;
+              new Notification(title, { body, icon: '/vite.svg' });
+          }
+        }, [permission]);
+
+        return { permission, requestPermission, sendBookingNotification };
+      };
+
+      // SERVICE: bookingService
+      const parseBookingMessage = (message) => {
+        try {
+          const barberMatch = message.match(/Barber:\s*(.*)/i);
+          const dateMatch = message.match(/Date:\s*(.*)/i);
+          const timeMatch = message.match(/Time:\s*(.*)/i);
+
+          if (!barberMatch || !dateMatch || !timeMatch) {
+            return null;
+          }
+
+          const barber = barberMatch[1].trim();
+          const dateString = dateMatch[1].trim().replace(/^\w+,\s*/, '');
+          const timeString = timeMatch[1].trim();
+          const dateTime = new Date(`${dateString} ${timeString}`);
+          
+          if (isNaN(dateTime.getTime())) {
+            console.error("Invalid date created from strings:", { dateString, timeString });
+            return null;
+          }
+          
+          return { barber, dateTime };
+        } catch (error) {
+          console.error("Error parsing booking message:", error);
+          return null;
+        }
+      };
+
+      // SERVICE: pdfService
+      const generatePdfReport = (bookings, outputType = 'save') => {
+        if (typeof jspdf === 'undefined') {
+          alert('PDF generation library is not loaded.');
+          return;
+        }
+        const { jsPDF } = jspdf;
+        const doc = new jsPDF();
+        const now = new Date();
+
+        const completedBookings = bookings.filter(b => b.dateTime < now);
+        const upcomingBookings = bookings.filter(b => b.dateTime >= now);
+        
+        doc.setFontSize(20);
+        doc.text("Ahmed's Saloon Daily Report", 105, 20, { align: 'center' });
+        doc.setFontSize(12);
+        const generatedOnTime = now.toLocaleString(undefined, {
+          dateStyle: 'medium', timeStyle: 'short', hour12: true,
+        });
+        doc.text(`Generated on: ${generatedOnTime}`, 105, 30, { align: 'center' });
+
+        let yPos = 50;
+
+        const addSection = (title, data) => {
+          if (data.length > 0) {
+            doc.setFontSize(16);
+            doc.text(title, 14, yPos);
+            yPos += 10;
+            doc.setFontSize(12);
+            const sortedData = [...data].sort((a,b) => a.dateTime.getTime() - b.dateTime.getTime());
+            sortedData.forEach(booking => {
+              if (yPos > 280) { doc.addPage(); yPos = 20; }
+              const bookingTime = booking.dateTime.toLocaleString(undefined, {
+                dateStyle: 'medium', timeStyle: 'short', hour12: true,
+              });
+              const bookingText = `- ${bookingTime}: ${booking.barber}`;
+              doc.text(bookingText, 14, yPos);
+              yPos += 7;
+            });
+            yPos += 10;
+          }
+        };
+
+        addSection("Completed Bookings", completedBookings);
+        addSection("Upcoming & Advanced Bookings", upcomingBookings);
+
+        if (bookings.length === 0) {
+          doc.setFontSize(14);
+          doc.text("No bookings to report.", 105, 60, { align: 'center'});
+        }
+        
+        const bookingsJson = JSON.stringify(bookings);
+        doc.setProperties({
+            title: "Ahmed's Saloon Daily Report",
+            subject: `booking-data:${bookingsJson}`,
+            author: "Saloon Booking Manager",
+            creator: "Saloon Booking Manager"
+        });
+
+        if (outputType === 'save') {
+          doc.save(`saloon_report_${now.toISOString().split('T')[0]}.pdf`);
+        } else if (outputType === 'datauristring') {
+          return doc.output('datauristring');
+        }
+      };
+
+      // SERVICE: pdfRestoreService
+      const restoreBookingsFromPdf = async (file) => {
+          if (typeof pdfjsLib === 'undefined') {
+              alert('PDF processing library is not loaded.');
+              return null;
+          }
+          pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.11.338/pdf.worker.min.js`;
+
+          const fileReader = new FileReader();
+
+          return new Promise((resolve, reject) => {
+              fileReader.onload = async (event) => {
+                  if (!event.target?.result) {
+                      return reject('Could not read file');
+                  }
+                  
+                  try {
+                      const typedarray = new Uint8Array(event.target.result);
+                      const pdf = await pdfjsLib.getDocument(typedarray).promise;
+                      const metadata = await pdf.getMetadata();
+                      const subject = metadata?.info?.Subject;
+
+                      if (subject && subject.startsWith('booking-data:')) {
+                          const jsonString = subject.substring('booking-data:'.length);
+                          const parsedBookings = JSON.parse(jsonString);
+                          const bookings = parsedBookings.map((b) => ({
+                              ...b,
+                              dateTime: new Date(b.dateTime),
+                          }));
+                          resolve(bookings);
+                      } else {
+                          resolve(null);
+                      }
+                  } catch (error) {
+                      console.error('Error parsing PDF for booking data:', error);
+                      reject(error);
+                  }
+              };
+              fileReader.onerror = () => reject('Error reading file');
+              fileReader.readAsArrayBuffer(file);
+          });
+      };
+
+      // COMPONENT: Toast
+      const toastTypeClasses = {
+        success: 'bg-green-600 border-green-500',
+        error: 'bg-red-600 border-red-500',
+        info: 'bg-sky-600 border-sky-500',
+      };
+      const Toast = ({ toast, onClose }) => {
+        return (
+          <div 
+            className={`animate-fade-in-right flex items-center justify-between p-4 rounded-lg shadow-2xl text-white border-l-4 ${toastTypeClasses[toast.type]}`}
+            role="alert"
+            aria-live="assertive"
+          >
+            <span className="mr-4">{toast.message}</span>
+            <button 
+              onClick={() => onClose(toast.id)} 
+              className="ml-auto p-1 rounded-full hover:bg-black/20 transition-colors"
+              aria-label="Close notification"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+        );
+      };
+      const ToastContainer = ({ toasts, removeToast }) => {
+          return (
+              <div className="fixed bottom-5 right-5 z-[100] w-full max-w-sm space-y-3">
+                  {toasts.map(toast => (
+                      <Toast key={toast.id} toast={toast} onClose={removeToast} />
+                  ))}
+              </div>
+          );
+      };
+
+      // COMPONENT: BookingCard
+      const ClockIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 mr-2 inline-block" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>);
+      const CalendarIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 mr-2 inline-block" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>);
+      const BarberIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 mr-2 inline-block" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" /></svg>);
+      const TrashIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>);
+      const BellIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><title>Reminder sent</title><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" /></svg>);
+
+      const BookingCard = ({ booking, currentTime, index, onDelete }) => {
+        const status = useMemo(() => {
+          const diffMinutes = (booking.dateTime.getTime() - currentTime.getTime()) / 1000 / 60;
+          if (diffMinutes > 0 && diffMinutes <= 10) return 'upcoming';
+          if (diffMinutes <= 0 && diffMinutes > -30) return 'in-progress';
+          if (diffMinutes > 10) return 'scheduled';
+          return 'completed';
+        }, [booking.dateTime, currentTime]);
+
+        const cardClasses = useMemo(() => {
+          let base = 'bg-slate-800 p-5 rounded-lg shadow-md transition-all duration-300 border-l-4 ';
+          switch (status) {
+            case 'upcoming': return base + 'border-yellow-400 animate-pulse-slow';
+            case 'in-progress': return base + 'border-green-500';
+            case 'completed': return base + 'border-red-500 opacity-60';
+            case 'scheduled': default: return base + 'border-cyan-500';
+          }
+        }, [status]);
+        
+        const statusPill = useMemo(() => {
+          let base = 'text-xs font-semibold px-3 py-1 rounded-full ';
+          switch (status) {
+            case 'upcoming': return base + 'bg-yellow-500 text-yellow-900';
+            case 'in-progress': return base + 'bg-green-500 text-white';
+            case 'completed': return base + 'bg-red-500 text-white';
+            case 'scheduled': default: return base + 'bg-cyan-500 text-white';
+          }
+        }, [status]);
+
+        const formattedDate = booking.dateTime.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+        const formattedTime = booking.dateTime.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: true });
+
+        return (
+          <div className={cardClasses}>
+            <div className="grid grid-cols-[auto,1fr] gap-x-4 items-start">
+              <span className="text-2xl font-black text-cyan-400 bg-slate-900 w-12 h-12 flex items-center justify-center rounded-full border-2 border-slate-700">{index + 1}</span>
+              <div className="flex flex-col min-w-0">
+                  <div className="flex flex-col sm:flex-row justify-between items-start gap-2">
+                      <h3 className="text-xl font-bold text-slate-100 flex items-center break-words"><BarberIcon/>{booking.barber}</h3>
+                      <div className="flex items-center space-x-3 flex-shrink-0">
+                          {booking.reminderSent && <BellIcon />}
+                          <span className={statusPill}>{status.replace('-', ' ').toUpperCase()}</span>
+                          <button onClick={() => { if (window.confirm("Are you sure you want to delete this booking?")) { onDelete(booking.id); } }} className="text-slate-500 hover:text-red-400 transition-colors p-1 rounded-full hover:bg-slate-700" aria-label="Delete booking"><TrashIcon /></button>
+                      </div>
+                  </div>
+                  <div className="mt-2 text-slate-300 space-y-1">
+                      <p className="flex items-center"><CalendarIcon />{formattedDate}</p>
+                      <p className="flex items-center"><ClockIcon />{formattedTime}</p>
+                  </div>
+              </div>
+            </div>
+          </div>
+        );
+      };
+      
+      // COMPONENT: BookingInput
+      const BookingInput = ({ onAddBooking }) => {
+        const [message, setMessage] = useState('');
+        const [error, setError] = useState('');
+
+        const exampleText = `Hello Ahmed's Saloon, I would like to confirm my booking:\n\nBarber: Karim\nDate: Saturday, September 20, 2025\nTime: 09:30 AM\n\nThank you!`;
+
+        const handleAddClick = () => {
+          if (message.trim() === '') {
+            setError('Please paste a booking message.');
+            return;
+          }
+          onAddBooking(message);
+          setMessage('');
+          setError('');
+        };
+
+        return (
+          <div className="bg-slate-800 p-4 sm:p-6 rounded-lg shadow-lg mb-8">
+            <h2 className="text-2xl font-bold mb-4 text-cyan-400">Add New Booking</h2>
+            <p className="text-slate-400 mb-4">Paste the WhatsApp booking message below.</p>
+            <textarea value={message} onChange={(e) => setMessage(e.target.value)} placeholder={exampleText} className="w-full h-40 p-3 bg-slate-900 border border-slate-700 rounded-md focus:ring-2 focus:ring-cyan-500 focus:outline-none transition duration-200 resize-none" />
+            {error && <p className="text-red-400 mt-2">{error}</p>}
+            <button onClick={handleAddClick} className="mt-4 w-full bg-cyan-600 hover:bg-cyan-700 text-white font-bold py-3 px-4 rounded-md transition duration-300 ease-in-out transform hover:scale-105">Add Booking</button>
+          </div>
+        );
+      };
+
+      // COMPONENT: BookingList
+      const BookingList = ({ bookings, currentTime, selectedDate, onClearFilter, onDeleteBooking }) => {
+        const title = selectedDate ? `Bookings for ${selectedDate.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}` : "All Current Bookings";
+
+        return (
+          <div className="bg-slate-800 p-4 sm:p-6 rounded-lg shadow-lg">
+            <div className="flex justify-between items-center mb-6">
+              <h2 className="text-2xl font-bold text-cyan-400">{title}</h2>
+              {selectedDate && (<button onClick={onClearFilter} className="bg-slate-700 hover:bg-slate-600 text-white font-semibold py-2 px-4 rounded-md transition duration-200">Show All</button>)}
+            </div>
+            {bookings.length === 0 ? (
+              <div className="text-center py-10">
+                <p className="text-slate-400">{selectedDate ? "No bookings scheduled for this day." : "No bookings scheduled yet."}</p>
+                {!selectedDate && <p className="text-slate-500 text-sm mt-2">Add a booking using the form above.</p>}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {bookings.map((booking, index) => (<BookingCard key={booking.id} booking={booking} currentTime={currentTime} index={index} onDelete={onDeleteBooking} />))}
+              </div>
+            )}
+          </div>
+        );
+      };
+
+      // COMPONENT: CalendarView
+      const CalendarView = ({ bookings, currentMonth, setCurrentMonth, selectedDate, onDateSelect }) => {
+        const daysOfWeek = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+        const { days, firstDayOfMonth } = useMemo(() => {
+          const year = currentMonth.getFullYear();
+          const month = currentMonth.getMonth();
+          const firstDayOfMonth = new Date(year, month, 1);
+          const daysInMonth = new Date(year, month + 1, 0).getDate();
+          const days = Array.from({ length: daysInMonth }, (_, i) => new Date(year, month, i + 1));
+          return { days, firstDayOfMonth };
+        }, [currentMonth]);
+
+        const bookingDays = useMemo(() => {
+          const dates = new Set();
+          bookings.forEach(booking => { dates.add(booking.dateTime.toDateString()); });
+          return dates;
+        }, [bookings]);
+
+        const handlePrevMonth = () => setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1, 1));
+        const handleNextMonth = () => setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 1));
+        const handleDateClick = (day) => {
+          if (selectedDate && day.toDateString() === selectedDate.toDateString()) {
+              onDateSelect(null);
+          } else {
+              onDateSelect(day);
+          }
+        };
+
+        return (
+          <div className="bg-slate-800 p-4 sm:p-6 rounded-lg shadow-lg my-8">
+            <div className="flex justify-between items-center mb-4">
+              <button onClick={handlePrevMonth} className="p-2 rounded-full hover:bg-slate-700 transition-colors">&lt;</button>
+              <h3 className="text-xl font-bold text-cyan-400">{currentMonth.toLocaleString('default', { month: 'long', year: 'numeric' })}</h3>
+              <button onClick={handleNextMonth} className="p-2 rounded-full hover:bg-slate-700 transition-colors">&gt;</button>
+            </div>
+            <div className="grid grid-cols-7 gap-1 text-center">
+              {daysOfWeek.map(day => (<div key={day} className="font-semibold text-slate-400 text-sm py-2">{day}</div>))}
+              {Array.from({ length: firstDayOfMonth.getDay() }).map((_, i) => (<div key={`empty-${i}`} />))}
+              {days.map(day => {
+                const isToday = day.toDateString() === new Date().toDateString();
+                const isSelected = selectedDate?.toDateString() === day.toDateString();
+                const hasBooking = bookingDays.has(day.toDateString());
+
+                let dayClasses = "relative w-10 h-10 flex items-center justify-center rounded-full cursor-pointer transition-colors duration-200 mx-auto ";
+                if (isSelected) { dayClasses += 'bg-cyan-500 text-white font-bold'; } 
+                else if (isToday) { dayClasses += 'bg-slate-700 text-cyan-300'; } 
+                else { dayClasses += 'hover:bg-slate-700'; }
+
+                return (
+                  <div key={day.toISOString()} className={dayClasses} onClick={() => handleDateClick(day)}>
+                    <span>{day.getDate()}</span>
+                    {hasBooking && !isSelected && <div className="absolute bottom-1 w-1.5 h-1.5 bg-cyan-400 rounded-full"></div>}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      };
+
+      // COMPONENT: NotificationControl
+      const NotificationControl = ({ permission, onRequest }) => {
+        const BellIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 mr-2 inline-block" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" /></svg>);
+        
+        const buttonContent = {
+          default: { text: "Enable Reminders", className: "bg-amber-600 hover:bg-amber-700", disabled: false },
+          granted: { text: "Reminders Enabled", className: "bg-green-700 cursor-not-allowed", disabled: true },
+          denied: { text: "Reminders Blocked", className: "bg-red-800 cursor-not-allowed", disabled: true },
+        };
+        const current = buttonContent[permission];
+
+        return (
+          <button onClick={onRequest} disabled={current.disabled} className={`w-full text-white font-bold py-3 px-4 rounded-md transition duration-300 ease-in-out ${current.className} ${!current.disabled ? 'transform hover:scale-105' : ''}`}><BellIcon/>{current.text}</button>
+        );
+      };
+
+      // COMPONENT: SortControls
+      const SortControls = ({ sortKey, sortOrder, todaysBookingCount, onSortKeyChange, onSortOrderChange }) => {
+        return (
+          <div className="bg-slate-800 p-4 rounded-lg shadow-lg mb-4 flex justify-between items-center flex-wrap gap-4">
+            <div>
+              <span className="text-slate-300">Today's Bookings: </span>
+              <span className="font-bold text-cyan-400 text-lg">{todaysBookingCount}</span>
+            </div>
+            <div className="flex items-center space-x-2 sm:space-x-4">
+              <label htmlFor="sort-key" className="text-slate-300">Sort by:</label>
+              <select id="sort-key" value={sortKey} onChange={(e) => onSortKeyChange(e.target.value)} className="bg-slate-700 border border-slate-600 rounded-md py-2 px-3 focus:ring-2 focus:ring-cyan-500 focus:outline-none">
+                <option value="dateTime">Date</option>
+                <option value="barber">Barber</option>
+              </select>
+              <div className="flex items-center space-x-1">
+                <button onClick={() => onSortOrderChange('asc')} className={`p-2 rounded-md transition-colors ${sortOrder === 'asc' ? 'bg-cyan-600 text-white' : 'bg-slate-700 hover:bg-slate-600'}`} aria-label="Sort ascending" title="Sort ascending"><svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path d="M3 3a1 1 0 000 2h11a1 1 0 100-2H3zM3 7a1 1 0 000 2h5a1 1 0 000-2H3zM3 11a1 1 0 100 2h4a1 1 0 100-2H3zM13 16a1 1 0 102 0v-5.586l1.293 1.293a1 1 0 001.414-1.414l-3-3a1 1 0 00-1.414 0l-3 3a1 1 0 101.414 1.414L13 10.414V16z" /></svg></button>
+                <button onClick={() => onSortOrderChange('desc')} className={`p-2 rounded-md transition-colors ${sortOrder === 'desc' ? 'bg-cyan-600 text-white' : 'bg-slate-700 hover:bg-slate-600'}`} aria-label="Sort descending" title="Sort descending"><svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path d="M3 3a1 1 0 000 2h11a1 1 0 100-2H3zM3 7a1 1 0 000 2h5a1 1 0 000-2H3zM3 11a1 1 0 100 2h4a1 1 0 100-2H3zM13 4a1 1 0 00-1 1v5.586L10.707 9.293a1 1 0 00-1.414 1.414l3 3a1 1 0 001.414 0l3-3a1 1 0 00-1.414-1.414L13 10.586V5a1 1 0 00-1-1z" /></svg></button>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      // COMPONENT: RestorePreviewModal
+      const RestorePreviewModal = ({ bookingsToRestore, onConfirm, onCancel }) => {
+        return (
+          <div className="fixed inset-0 bg-black bg-opacity-70 flex justify-center items-center z-50 p-4">
+            <div className="bg-slate-800 rounded-lg shadow-xl p-6 w-full max-w-lg max-h-[80vh] flex flex-col">
+              <h2 className="text-2xl font-bold mb-4 text-cyan-400">Restore Preview</h2>
+              <p className="text-slate-400 mb-4">Found {bookingsToRestore.length} booking(s) in the PDF file. Restoring will <strong className="text-red-400"> overwrite all current bookings</strong>.</p>
+              <div className="overflow-y-auto flex-grow bg-slate-900 p-4 rounded-md border border-slate-700">
+                <ul className="space-y-3">
+                  {bookingsToRestore.sort((a, b) => a.dateTime.getTime() - b.dateTime.getTime()).map((booking) => (
+                    <li key={booking.id} className="text-slate-300 p-3 bg-slate-800 rounded-md">
+                      <p className="font-semibold text-white">Barber: {booking.barber}</p>
+                      <p className="text-sm">{booking.dateTime.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', hour12: true })}</p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div className="mt-6 flex justify-end space-x-4">
+                <button onClick={onCancel} className="bg-slate-600 hover:bg-slate-700 text-white font-bold py-2 px-6 rounded-md transition duration-300">Cancel</button>
+                <button onClick={onConfirm} className="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-6 rounded-md transition duration-300">Confirm & Overwrite</button>
+              </div>
+            </div>
+          </div>
+        );
+      };
+      
+      // MAIN APP COMPONENT
+      const App = () => {
+        const [bookings, setBookings] = useState(() => {
+          try {
+            const storedBookings = localStorage.getItem('saloonBookings');
+            if (storedBookings) {
+              return JSON.parse(storedBookings).map((b) => ({ ...b, dateTime: new Date(b.dateTime) }));
+            }
+          } catch (error) { console.error("Failed to load bookings from localStorage", error); }
+          return [];
+        });
+        
+        const [currentTime, setCurrentTime] = useState(new Date());
+        const [selectedDate, setSelectedDate] = useState(null);
+        const [currentMonth, setCurrentMonth] = useState(new Date());
+        const [sortKey, setSortKey] = useState('dateTime');
+        const [sortOrder, setSortOrder] = useState('asc');
+        const [bookingsToRestore, setBookingsToRestore] = useState(null);
+        const fileInputRef = useRef(null);
+        const { toasts, showToast, removeToast } = useToast();
+        const { permission, requestPermission, sendBookingNotification } = useNotifications();
+
+        useEffect(() => {
+          localStorage.setItem('saloonBookings', JSON.stringify(bookings));
+        }, [bookings]);
+
+        useEffect(() => {
+          const timer = setInterval(() => {
+            const now = new Date();
+            setCurrentTime(now);
+            const bookingsToNotify = bookings.filter(b => {
+                const diffMinutes = (b.dateTime.getTime() - now.getTime()) / 1000 / 60;
+                return diffMinutes > 9.9 && diffMinutes <= 10 && !b.reminderSent;
+            });
+
+            if (bookingsToNotify.length > 0) {
+                bookingsToNotify.forEach(b => sendBookingNotification(b));
+                setBookings(prev => {
+                    const notifiedIds = new Set(bookingsToNotify.map(b => b.id));
+                    return prev.map(b => notifiedIds.has(b.id) ? { ...b, reminderSent: true } : b);
+                });
+            }
+          }, 5000);
+          return () => clearInterval(timer);
+        }, [bookings, sendBookingNotification]);
+
+        const handleAddBooking = useCallback((message) => {
+          const parsedData = parseBookingMessage(message);
+          if (parsedData) {
+            const isDuplicate = bookings.some(b => b.barber === parsedData.barber && b.dateTime.getTime() === parsedData.dateTime.getTime());
+            if (isDuplicate) {
+              showToast("Booking already exists! This is a duplicate entry.", 'error');
+              return;
+            }
+            const newBooking = { id: new Date().toISOString() + Math.random(), ...parsedData, reminderSent: false };
+            setBookings(prev => [...prev, newBooking]);
+            showToast("Booking added successfully!", 'success');
+          } else {
+            showToast("Failed to parse booking message. Please check the format.", 'error');
+          }
+        }, [bookings, showToast]);
+        
+        const handleDeleteBooking = useCallback((id) => {
+          setBookings(prev => prev.filter(booking => booking.id !== id));
+          showToast("Booking deleted.", 'info');
+        }, [showToast]);
+        
+        const todaysBookingsCount = useMemo(() => {
+          const today = new Date();
+          return bookings.filter(b => b.dateTime.getFullYear() === today.getFullYear() && b.dateTime.getMonth() === today.getMonth() && b.dateTime.getDate() === today.getDate()).length;
+        }, [bookings]);
+
+        const sortedAndFilteredBookings = useMemo(() => {
+          const filtered = selectedDate ? bookings.filter(b => b.dateTime.getFullYear() === selectedDate.getFullYear() && b.dateTime.getMonth() === selectedDate.getMonth() && b.dateTime.getDate() === selectedDate.getDate()) : bookings;
+          return [...filtered].sort((a, b) => {
+              if (sortKey === 'dateTime') { const val = a.dateTime.getTime() - b.dateTime.getTime(); return sortOrder === 'asc' ? val : -val; }
+              if (sortKey === 'barber') { const val = a.barber.localeCompare(b.barber); return sortOrder === 'asc' ? val : -val; }
+              return 0;
+          });
+        }, [bookings, selectedDate, sortKey, sortOrder]);
+
+        const handleGenerateReport = () => generatePdfReport(bookings, 'save');
+        const handleFileRestore = async (event) => {
+          const file = event.target.files?.[0];
+          if (!file) return;
+          if (!file.name.toLowerCase().endsWith('.pdf')) {
+            showToast('Please select a valid PDF file.', 'error');
+            return;
+          }
+          try {
+            const restored = await restoreBookingsFromPdf(file);
+            if (restored && restored.length > 0) {
+              setBookingsToRestore(restored);
+            } else {
+              showToast('Could not find booking data in PDF.', 'error');
+            }
+          } catch (error) {
+            showToast('An error occurred while restoring from the PDF.', 'error');
+          } finally {
+            if (event.target) event.target.value = '';
+          }
+        };
+        const handleConfirmRestore = () => { if (bookingsToRestore) { setBookings(bookingsToRestore); setBookingsToRestore(null); showToast('Bookings restored successfully!', 'success'); } };
+        const handleCancelRestore = () => setBookingsToRestore(null);
+
+        const handleEmailBackup = () => {
+          if (bookings.length === 0) { showToast("No bookings to back up.", 'info'); return; }
+          const email = 'ahmednadeem1hallaq@gmail.com';
+          const subject = `Booking Backup Report - ${new Date().toLocaleDateString()}`;
+          const now = new Date();
+          const completed = bookings.filter(b => b.dateTime < now);
+          const upcoming = bookings.filter(b => b.dateTime >= now);
+          let body = `Hello Ahmed's Saloon,\n\nHere is your booking backup generated on ${now.toLocaleString()}:\n\n`;
+          if (upcoming.length > 0) {
+            body += '--- Upcoming & Advanced Bookings ---\n';
+            upcoming.sort((a,b) => a.dateTime.getTime() - b.dateTime.getTime()).forEach(b => { body += `- ${b.dateTime.toLocaleString()}: ${b.barber}\n`; }); body += '\n';
+          }
+          if (completed.length > 0) {
+            body += '--- Completed Bookings ---\n';
+            completed.sort((a,b) => b.dateTime.getTime() - a.dateTime.getTime()).forEach(b => { body += `- ${b.dateTime.toLocaleString()}: ${b.barber}\n`; }); body += '\n';
+          }
+          if (bookings.length === 0) { body += "No bookings to report.\n\n"; }
+          body += 'Thank you.';
+          window.location.href = `mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+        };
+
+        return (
+          <div className="min-h-screen bg-slate-900 text-slate-100 font-sans p-4 sm:p-8">
+            <div className="max-w-4xl mx-auto">
+              <header className="text-center mb-10">
+                <h1 className="text-4xl sm:text-5xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-teal-500">Ahmed's Saloon Booking Manager</h1>
+                <p className="text-slate-400 mt-2">Your automated booking assistant.</p>
+              </header>
+              <main>
+                <BookingInput onAddBooking={handleAddBooking} />
+                <CalendarView bookings={bookings} currentMonth={currentMonth} setCurrentMonth={setCurrentMonth} selectedDate={selectedDate} onDateSelect={setSelectedDate} />
+                <div className="mt-8">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8">
+                      <button onClick={handleGenerateReport} className="w-full bg-teal-600 hover:bg-teal-700 text-white font-bold py-3 px-4 rounded-md transition duration-300 ease-in-out transform hover:scale-105">Generate PDF</button>
+                      <button onClick={handleEmailBackup} className="w-full bg-sky-600 hover:bg-sky-700 text-white font-bold py-3 px-4 rounded-md transition duration-300 ease-in-out transform hover:scale-105">Email Backup</button>
+                      <button onClick={() => fileInputRef.current?.click()} className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 px-4 rounded-md transition duration-300 ease-in-out transform hover:scale-105">Restore PDF</button>
+                      <NotificationControl permission={permission} onRequest={requestPermission} />
+                      <input type="file" ref={fileInputRef} hidden accept=".pdf" onChange={handleFileRestore} />
+                  </div>
+                  <SortControls sortKey={sortKey} sortOrder={sortOrder} todaysBookingCount={todaysBookingsCount} onSortKeyChange={setSortKey} onSortOrderChange={setSortOrder} />
+                  <BookingList bookings={sortedAndFilteredBookings} currentTime={currentTime} selectedDate={selectedDate} onClearFilter={() => setSelectedDate(null)} onDeleteBooking={handleDeleteBooking} />
+                </div>
+              </main>
+              <footer className="text-center mt-12 text-slate-500"><p>&copy; {new Date().getFullYear()} Ahmed's Saloon. All rights reserved.</p></footer>
+            </div>
+            {bookingsToRestore && (<RestorePreviewModal bookingsToRestore={bookingsToRestore} onConfirm={handleConfirmRestore} onCancel={handleCancelRestore} />)}
+            <ToastContainer toasts={toasts} removeToast={removeToast} />
+          </div>
+        );
+      };
+      
+      // RENDER THE APP
+      const rootElement = document.getElementById('root');
+      if (!rootElement) {
+        throw new Error("Could not find root element to mount to");
+      }
+      const root = ReactDOM.createRoot(rootElement);
+      root.render(<React.StrictMode><App /></React.StrictMode>);
+    </script>
   </body>
 </html>

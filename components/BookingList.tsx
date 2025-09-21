@@ -16,7 +16,7 @@ const BookingList: React.FC<BookingListProps> = ({ bookings, currentTime, select
     : "All Current Bookings";
 
   return (
-    <div className="bg-slate-800 p-6 rounded-lg shadow-lg">
+    <div className="bg-slate-800 p-4 sm:p-6 rounded-lg shadow-lg">
       <div className="flex justify-between items-center mb-6">
         <h2 className="text-2xl font-bold text-cyan-400">{title}</h2>
         {selectedDate && (

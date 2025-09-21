@@ -1,10 +1,18 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Booking } from './types';
 import BookingInput from './components/BookingInput';
 import BookingList from './components/BookingList';
 import CalendarView from './components/CalendarView';
 import { parseBookingMessage } from './services/bookingService';
 import { generatePdfReport } from './services/pdfService';
+import { restoreBookingsFromPdf } from './services/pdfRestoreService';
+import SortControls, { SortKey, SortOrder } from './components/SortControls';
+import RestorePreviewModal from './components/RestorePreviewModal';
+import NotificationControl from './components/NotificationControl';
+import { useToast } from './hooks/useToast';
+import { useNotifications } from './hooks/useNotifications';
+import { ToastContainer } from './components/Toast';
 
 const App: React.FC = () => {
   const [bookings, setBookings] = useState<Booking[]>(() => {
@@ -25,6 +33,13 @@ const App: React.FC = () => {
   const [currentTime, setCurrentTime] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
   const [currentMonth, setCurrentMonth] = useState(new Date());
+  const [sortKey, setSortKey] = useState<SortKey>('dateTime');
+  const [sortOrder, setSortOrder] = useState<SortOrder>('asc');
+  const [bookingsToRestore, setBookingsToRestore] = useState<Booking[] | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const { toasts, showToast, removeToast } = useToast();
+  const { permission, requestPermission, sendBookingNotification } = useNotifications();
+
 
   useEffect(() => {
     localStorage.setItem('saloonBookings', JSON.stringify(bookings));
@@ -35,19 +50,29 @@ const App: React.FC = () => {
       const now = new Date();
       setCurrentTime(now);
       
-      // --- PDF Generation Logic ---
-      const lastPdfDate = localStorage.getItem('lastPdfDate');
-      const todayStr = now.toISOString().split('T')[0];
-      if (now.getHours() === 23 && now.getMinutes() === 0 && lastPdfDate !== todayStr) {
-        console.log("Generating nightly PDF report...");
-        generatePdfReport(bookings);
-        localStorage.setItem('lastPdfDate', todayStr);
+      const bookingsToNotify = bookings.filter(booking => {
+          const diffMinutes = (booking.dateTime.getTime() - now.getTime()) / 1000 / 60;
+          return diffMinutes > 9.9 && diffMinutes <= 10 && !booking.reminderSent;
+      });
+
+      if (bookingsToNotify.length > 0) {
+          bookingsToNotify.forEach(booking => {
+              console.log(`Sending reminder for booking ID: ${booking.id}`);
+              sendBookingNotification(booking);
+          });
+          
+          setBookings(prevBookings => {
+              const notifiedIds = new Set(bookingsToNotify.map(b => b.id));
+              return prevBookings.map(b => 
+                  notifiedIds.has(b.id) ? { ...b, reminderSent: true } : b
+              );
+          });
       }
 
     }, 5000);
 
     return () => clearInterval(timer);
-  }, [bookings]);
+  }, [bookings, sendBookingNotification]);
 
   const handleAddBooking = useCallback((message: string) => {
     const parsedData = parseBookingMessage(message);
@@ -58,48 +83,109 @@ const App: React.FC = () => {
       );
 
       if (isDuplicate) {
-        alert("Booking already exists! This is a duplicate entry.");
+        showToast("Booking already exists! This is a duplicate entry.", 'error');
         return;
       }
 
       const newBooking: Booking = {
         id: new Date().toISOString() + Math.random(),
         ...parsedData,
-        reminderSent: false, // reminderSent is no longer used, but keeping for data consistency
+        reminderSent: false,
       };
       setBookings(prev => 
-        [...prev, newBooking].sort((a, b) => a.dateTime.getTime() - b.dateTime.getTime())
+        [...prev, newBooking]
       );
+      showToast("Booking added successfully!", 'success');
     } else {
-      alert("Failed to parse booking message. Please check the format.");
+      showToast("Failed to parse booking message. Please check the format.", 'error');
     }
+  }, [bookings, showToast]);
+  
+  const handleDeleteBooking = useCallback((id: string) => {
+    setBookings(prev => prev.filter(booking => booking.id !== id));
+    showToast("Booking deleted.", 'info');
+  }, [showToast]);
+  
+  const todaysBookingsCount = useMemo(() => {
+    const today = new Date();
+    return bookings.filter(b =>
+        b.dateTime.getFullYear() === today.getFullYear() &&
+        b.dateTime.getMonth() === today.getMonth() &&
+        b.dateTime.getDate() === today.getDate()
+    ).length;
   }, [bookings]);
-  
-  const handleDeleteBooking = (id: string) => {
-    if (window.confirm("Are you sure you want to delete this booking?")) {
-      setBookings(prev => prev.filter(booking => booking.id !== id));
-    }
-  };
-  
-  const filteredBookings = useMemo(() => {
-    if (!selectedDate) {
-        return bookings;
-    }
-    return bookings.filter(b => 
-        b.dateTime.getFullYear() === selectedDate.getFullYear() &&
-        b.dateTime.getMonth() === selectedDate.getMonth() &&
-        b.dateTime.getDate() === selectedDate.getDate()
-    );
-  }, [bookings, selectedDate]);
+
+  const sortedAndFilteredBookings = useMemo(() => {
+    const filtered = selectedDate
+      ? bookings.filter(b => 
+          b.dateTime.getFullYear() === selectedDate.getFullYear() &&
+          b.dateTime.getMonth() === selectedDate.getMonth() &&
+          b.dateTime.getDate() === selectedDate.getDate()
+        )
+      : bookings;
+
+    const sorted = [...filtered].sort((a, b) => {
+        if (sortKey === 'dateTime') {
+            const val = a.dateTime.getTime() - b.dateTime.getTime();
+            return sortOrder === 'asc' ? val : -val;
+        }
+        if (sortKey === 'barber') {
+            const val = a.barber.localeCompare(b.barber);
+            return sortOrder === 'asc' ? val : -val;
+        }
+        return 0;
+    });
+
+    return sorted;
+  }, [bookings, selectedDate, sortKey, sortOrder]);
 
 
   const handleGenerateReport = () => {
     generatePdfReport(bookings, 'save');
   };
 
+  const handleFileRestore = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    if (!file.name.toLowerCase().endsWith('.pdf')) {
+      showToast('Please select a valid PDF file.', 'error');
+      return;
+    }
+
+    try {
+      const restoredBookings = await restoreBookingsFromPdf(file);
+      
+      if (restoredBookings && restoredBookings.length > 0) {
+        setBookingsToRestore(restoredBookings);
+      } else {
+        showToast('Could not find booking data in PDF. Please use a report generated by this app.', 'error');
+      }
+    } catch (error) {
+      console.error('Failed to restore from PDF:', error);
+      showToast('An error occurred while restoring from the PDF.', 'error');
+    } finally {
+      if (event.target) {
+        event.target.value = '';
+      }
+    }
+  };
+  
+  const handleConfirmRestore = () => {
+    if (bookingsToRestore) {
+      setBookings(bookingsToRestore);
+      setBookingsToRestore(null);
+      showToast('Bookings restored successfully!', 'success');
+    }
+  };
+
+  const handleCancelRestore = () => {
+    setBookingsToRestore(null);
+  };
+
   const handleEmailBackup = () => {
     if (bookings.length === 0) {
-      alert("No bookings to back up.");
+      showToast("No bookings to back up.", 'info');
       return;
     }
 
@@ -114,7 +200,7 @@ const App: React.FC = () => {
 
     if (upcomingBookings.length > 0) {
       body += '--- Upcoming & Advanced Bookings ---\n';
-      upcomingBookings.forEach(b => {
+      upcomingBookings.sort((a,b) => a.dateTime.getTime() - b.dateTime.getTime()).forEach(b => {
         body += `- ${b.dateTime.toLocaleString()}: ${b.barber}\n`;
       });
       body += '\n';
@@ -122,8 +208,8 @@ const App: React.FC = () => {
 
     if (completedBookings.length > 0) {
       body += '--- Completed Bookings ---\n';
-      // Show most recent completed first
-      completedBookings.reverse().forEach(b => {
+      // FIX: Corrected typo from `a.getTime()` to `a.dateTime.getTime()` to sort bookings correctly.
+      completedBookings.sort((a,b) => b.dateTime.getTime() - a.dateTime.getTime()).forEach(b => {
         body += `- ${b.dateTime.toLocaleString()}: ${b.barber}\n`;
       });
       body += '\n';
@@ -163,12 +249,12 @@ const App: React.FC = () => {
           />
 
           <div className="mt-8">
-             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-8">
+             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8">
                  <button
                     onClick={handleGenerateReport}
                     className="w-full bg-teal-600 hover:bg-teal-700 text-white font-bold py-3 px-4 rounded-md transition duration-300 ease-in-out transform hover:scale-105"
                 >
-                    Generate PDF Report
+                    Generate PDF
                 </button>
                  <button
                     onClick={handleEmailBackup}
@@ -176,9 +262,33 @@ const App: React.FC = () => {
                 >
                     Email Backup
                 </button>
+                <button
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 px-4 rounded-md transition duration-300 ease-in-out transform hover:scale-105"
+                >
+                    Restore PDF
+                </button>
+                 <NotificationControl 
+                    permission={permission} 
+                    onRequest={requestPermission} 
+                />
+                <input 
+                  type="file" 
+                  ref={fileInputRef} 
+                  hidden 
+                  accept=".pdf" 
+                  onChange={handleFileRestore} 
+                />
             </div>
+             <SortControls
+              sortKey={sortKey}
+              sortOrder={sortOrder}
+              todaysBookingCount={todaysBookingsCount}
+              onSortKeyChange={setSortKey}
+              onSortOrderChange={setSortOrder}
+            />
             <BookingList 
-              bookings={filteredBookings} 
+              bookings={sortedAndFilteredBookings} 
               currentTime={currentTime} 
               selectedDate={selectedDate}
               onClearFilter={() => setSelectedDate(null)}
@@ -191,6 +301,14 @@ const App: React.FC = () => {
             <p>&copy; {new Date().getFullYear()} Ahmed's Saloon. All rights reserved.</p>
         </footer>
       </div>
+      {bookingsToRestore && (
+        <RestorePreviewModal 
+          bookingsToRestore={bookingsToRestore}
+          onConfirm={handleConfirmRestore}
+          onCancel={handleCancelRestore}
+        />
+      )}
+      <ToastContainer toasts={toasts} removeToast={removeToast} />
     </div>
   );
 };

@@ -54,7 +54,7 @@ const CalendarView: React.FC<CalendarViewProps> = ({
   };
 
   return (
-    <div className="bg-slate-800 p-6 rounded-lg shadow-lg my-8">
+    <div className="bg-slate-800 p-4 sm:p-6 rounded-lg shadow-lg my-8">
       <div className="flex justify-between items-center mb-4">
         <button onClick={handlePrevMonth} className="p-2 rounded-full hover:bg-slate-700 transition-colors">
           &lt;
